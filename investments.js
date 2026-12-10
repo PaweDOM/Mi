@@ -410,6 +410,7 @@ export function createInvestments(deps) {
     const today = new Date();
     let total = 0;
     let spent = 0;
+    let gain = 0; // zmiana ceny + odsetki, także te już wypłacone (COI, ROR, DOR)
     let missing = false;
     const groups = { etf: [], stock: [], bond: [] };
     items.forEach((h) => {
@@ -419,18 +420,20 @@ export function createInvestments(deps) {
         groups.bond.push({ h, st });
         total += st.value;
         spent += st.paid;
+        gain += st.earned;
       } else {
         const v = valueHolding(h);
         (groups[h.kind] || groups.etf).push({ h, v });
         if (v.value == null) { if (v.units > 0) missing = true; return; }
         total += v.value;
         spent += v.spent;
+        gain += v.value - v.spent;
       }
     });
     groups.etf.sort((a, b) => (b.v.value || 0) - (a.v.value || 0));
     groups.stock.sort((a, b) => (b.v.value || 0) - (a.v.value || 0));
     groups.bond.sort((a, b) => a.h.purchaseDate.localeCompare(b.h.purchaseDate));
-    return { total, spent, gain: total - spent, missing, groups };
+    return { total, spent, gain, missing, groups };
   }
 
   // ---------- render ----------
