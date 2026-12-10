@@ -26,7 +26,7 @@ jobs:
         run: |
           git config user.name "kursy-bot"
           git config user.email "kursy-bot@users.noreply.github.com"
-          git add prices.json
+          git add prices.json prices-history.json
           git diff --cached --quiet && exit 0
           git commit -m "Kursy $(date -u +'%Y-%m-%d %H:%M') UTC"
           git pull --rebase
