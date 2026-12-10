@@ -121,6 +121,11 @@ there.
   shows a banner (no push notifications) until you type the new rate in. Values are estimates before the 19%
   tax and without early-redemption fees
 - Data lives in `/investments`; nothing in Skarbiec changed
+- Charts (charts.js): Inwestycje — value vs. deposits since the first
+  purchase, rebuilt from purchase dates + `prices-history.json` (daily
+  closes written by the prices workflow) + NBP FX history. Skarbiec —
+  current holdings valued at historical NBP gold/EUR/USD rates, with a
+  per-asset change table. Ranges 1M / 3M / 1R / Wszystko
 
 ## Fundusz → Skarbiec (Savings)
 

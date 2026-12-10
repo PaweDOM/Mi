@@ -21,6 +21,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js";
 
 import { createInvestments, formatPl } from "./investments.js";
+import { createChartCard, loadNbpHistory, rangeStart, dayRange, carryForward, isoDay, fmtDayFull, signedPl } from "./charts.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyDQqsm2QzuZykRlngOsRmr--IeTGTynZCY",
@@ -2016,6 +2017,8 @@ setPersistence(auth, browserLocalPersistence).catch((e) => {
     fundVaultPanel.classList.toggle('hidden', !vault);
     fundInvestPanel.classList.toggle('hidden', vault);
     localStorage.setItem('payment-reminders:fundTab', name);
+    // Po zakończeniu bieżącego kodu (wykresy są zdefiniowane niżej w pliku).
+    setTimeout(() => (vault ? refreshVaultChart() : investments.refreshChart()), 0);
   }
 
   fundTabVault.addEventListener('click', () => showFundTab('vault'));
@@ -2153,6 +2156,115 @@ setPersistence(auth, browserLocalPersistence).catch((e) => {
     return `${item.amount} ${item.unit === 'oz' ? 'oz' : 'g'} — ${METAL_LABELS[item.metal] || item.metal}`;
   }
 
+  // --- Wykres Skarbca ---
+  // Obecny stan Skarbca przeliczony po historycznych kursach NBP: pokazuje,
+  // jak kursy złota i walut zmieniały jego wartość. Dopłaty gotówki nie są
+  // widoczne, bo Skarbiec nie zapisuje dat wpłat.
+
+  const VAULT_PARTS = [
+    { key: 'gold', label: 'Złoto' },
+    { key: 'USD', label: 'Dolary' },
+    { key: 'EUR', label: 'Euro' },
+    { key: 'PLN', label: 'Gotówka PLN' },
+  ];
+
+  async function computeVaultSeries(range) {
+    const usable = savingsItems.filter((i) => i.kind === 'money' || i.metal === 'gold');
+    if (!usable.length) return { days: [], series: [], empty: 'Dodaj coś do Skarbca, a pojawi się wykres.' };
+    const from = rangeStart(range, null);
+    const days = dayRange(from, isoDay(new Date()));
+    const kinds = new Set();
+    usable.forEach((i) => {
+      if (i.kind === 'metal') kinds.add('gold');
+      else if (i.currency === 'EUR') kinds.add('eur');
+      else if (i.currency === 'USD') kinds.add('usd');
+    });
+    const nbp = kinds.size ? await loadNbpHistory(from, [...kinds]) : null;
+    const rate = {
+      gold: kinds.has('gold') ? carryForward(days, nbp.gold) : null,
+      EUR: kinds.has('eur') ? carryForward(days, nbp.eur) : null,
+      USD: kinds.has('usd') ? carryForward(days, nbp.usd) : null,
+    };
+    // Dziś: te same kursy co w tabeli Skarbca, żeby koniec wykresu zgadzał się z sumą.
+    const lastI = days.length - 1;
+    if (rate.gold && ratesState.goldPlnPerGram) rate.gold[lastI] = ratesState.goldPlnPerGram;
+    if (rate.EUR && ratesState.eurPln) rate.EUR[lastI] = ratesState.eurPln;
+    if (rate.USD && ratesState.usdPln) rate.USD[lastI] = ratesState.usdPln;
+    const parts = { gold: days.map(() => 0), USD: days.map(() => 0), EUR: days.map(() => 0), PLN: days.map(() => 0) };
+    const amounts = { gold: 0, USD: 0, EUR: 0, PLN: 0 };
+    usable.forEach((item) => {
+      const amt = Number(item.amount) || 0;
+      if (item.kind === 'metal') {
+        const g = item.unit === 'oz' ? amt * OZ_TO_G : amt;
+        amounts.gold += g;
+        days.forEach((d, i) => { if (rate.gold[i] != null) parts.gold[i] += g * rate.gold[i]; });
+      } else if (item.currency === 'PLN') {
+        amounts.PLN += amt;
+        days.forEach((d, i) => { parts.PLN[i] += amt; });
+      } else if (rate[item.currency]) {
+        amounts[item.currency] += amt;
+        days.forEach((d, i) => { if (rate[item.currency][i] != null) parts[item.currency][i] += amt * rate[item.currency][i]; });
+      }
+    });
+    const total = days.map((d, i) => parts.gold[i] + parts.USD[i] + parts.EUR[i] + parts.PLN[i]);
+    const last = days.length - 1;
+    const change = total[last] - total[0];
+    const pct = total[0] ? (change / total[0]) * 100 : 0;
+    const pctTxt = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + formatPl(Math.abs(n), 1) + '%';
+    const amountTxt = {
+      gold: `${formatPl(amounts.gold, 2, true)} g`,
+      USD: `${formatPl(amounts.USD, 2, true)} $`,
+      EUR: `${formatPl(amounts.EUR, 2, true)} €`,
+      PLN: `${formatPl(amounts.PLN)} zł`,
+    };
+    const rows = VAULT_PARTS.filter((p) => amounts[p.key] > 0).map((p) => {
+      const ch = parts[p.key][last] - parts[p.key][0];
+      const pr = parts[p.key][0] ? (ch / parts[p.key][0]) * 100 : 0;
+      const cls = ch > 0.005 ? 'pos' : ch < -0.005 ? 'neg' : '';
+      return `
+        <div class="vault-change-row">
+          <div><p class="ledger-title">${p.label}</p><p class="ledger-sub num">${amountTxt[p.key]}</p></div>
+          <p class="num vault-pct ${cls}">${p.key === 'PLN' ? 'bez zmian' : pctTxt(pr)}</p>
+          <p class="num vault-amt ${cls}">${signedPl(ch)} zł</p>
+        </div>`;
+    }).join('');
+    return {
+      days,
+      series: [{ values: total, color: '#8A6514', fill: true, label: 'Wartość Skarbca' }],
+      head: `
+        <p class="chart-label">Wartość Skarbca</p>
+        <p class="chart-value num">${fmt(total[last])}</p>
+        <p class="chart-sub num ${change >= 0 ? 'pos' : 'neg'}">${signedPl(change)} zł (${pctTxt(pct)}) w wybranym okresie, przez kursy złota i walut</p>`,
+      tooltip: (i) => `
+        <p class="num"><strong>${fmtDayFull(days[i])}</strong></p>
+        <p class="num">Wartość ${fmt(total[i])}</p>
+        ${amounts.gold ? `<p class="num tip-muted">Złoto ${fmt(parts.gold[i])}</p>` : ''}
+        ${amounts.USD ? `<p class="num tip-muted">Dolary ${fmt(parts.USD[i])}</p>` : ''}
+        ${amounts.EUR ? `<p class="num tip-muted">Euro ${fmt(parts.EUR[i])}</p>` : ''}`,
+      below: `
+        <div class="ledger vault-change">
+          <div class="vault-change-row vault-change-head"><p>Zmiana w wybranym okresie</p><p>Kurs</p><p>Wpływ</p></div>
+          ${rows}
+        </div>
+        <p class="hint">Wykres pokazuje, ile byłby wart obecny Skarbiec w danym dniu. Dopłaty i wypłaty gotówki go nie zmieniają, widać tylko wpływ kursów (NBP).</p>`,
+    };
+  }
+
+  const vaultChartEl = document.getElementById('vault-chart');
+  const vaultChart = createChartCard(vaultChartEl, {
+    storageKey: 'payment-reminders:vaultChartRange',
+    defaultRange: '3M',
+    compute: computeVaultSeries,
+    ariaLabel: 'Wykres wartości Skarbca w czasie',
+  });
+  let vaultChartTimer = null;
+  function refreshVaultChart() {
+    vaultChartEl.classList.toggle('hidden', savingsItems.length === 0);
+    if (!savingsItems.length || !vaultChartEl.offsetParent) return;
+    clearTimeout(vaultChartTimer);
+    vaultChartTimer = setTimeout(() => vaultChart.refresh(), 250);
+  }
+
   function renderSavings() {
     // Summary cards: one per category, plus a grand total.
     const categories = {
@@ -2180,6 +2292,7 @@ setPersistence(auth, browserLocalPersistence).catch((e) => {
     savingsGrandTotalEl.textContent = fmt(grandTotal);
     vaultTotal = grandTotal;
     updateFundTotals();
+    refreshVaultChart();
 
     savingsSummaryEl.innerHTML = '';
     Object.values(categories)

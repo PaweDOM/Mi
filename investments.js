@@ -35,6 +35,11 @@ export const BOND_TYPES = {
   ROD: { label: 'ROD, 12-letnie rodzinne', months: 144, mode: 'capitalize', indexed: true },
 };
 
+import {
+  createChartCard, loadPriceHistory, loadNbpHistory, rangeStart, dayRange, carryForward,
+  isoDay, fmtDayFull, signedPl,
+} from './charts.js';
+
 const CURRENCY_SIGN = { EUR: '€', USD: '$', PLN: 'zł' };
 const BOND_NOMINAL = 100;
 const DAY = 24 * 60 * 60 * 1000;
@@ -238,6 +243,8 @@ export function createInvestments(deps) {
       <button id="inv-add-btn" class="primary">Dodaj</button>
     </div>
 
+    <div id="inv-chart" class="hidden"></div>
+
     <div id="inv-form" class="form hidden">
       <div class="seg" id="inv-kind-picker">
         <button type="button" data-kind="etf">ETF</button>
@@ -339,6 +346,7 @@ export function createInvestments(deps) {
     bondCount: $('inv-bond-count'), bondDate: $('inv-bond-date'), bondRate: $('inv-bond-rate'),
     bondMarginCol: $('inv-bond-margin-col'), bondMargin: $('inv-bond-margin'), error: $('inv-error'),
     cancel: $('inv-cancel'), save: $('inv-save'), table: $('inv-table'), empty: $('inv-empty'), fx: $('inv-fx'),
+    chart: $('inv-chart'),
   };
 
   // ---------- persistence ----------
@@ -631,6 +639,7 @@ export function createInvestments(deps) {
     }
 
     wireTable();
+    refreshChart();
   }
 
   function showErr(node, msg) {
@@ -703,6 +712,125 @@ export function createInvestments(deps) {
       expandedId = null;
       render(); save();
     }));
+  }
+
+  // ---------- wykres wartości w czasie ----------
+  //
+  // Liczony od nowa z dat zakupów i historycznych kursów, więc jest pełny od
+  // pierwszego zakupu. Wartość obligacji = nominał + odsetki naliczone w
+  // danym dniu; „Wynik” uwzględnia też odsetki już wypłacone (COI, ROR, DOR).
+
+  async function computeSeries(range) {
+    const holdings = items.filter((h) => h.kind !== 'bond' && h.lots && Object.keys(h.lots).length);
+    const bonds = items.filter((h) => h.kind === 'bond' && BOND_TYPES[h.bondType]);
+    const dates = [
+      ...holdings.flatMap((h) => Object.values(h.lots).map((l) => l.date)),
+      ...bonds.map((b) => b.purchaseDate),
+    ].filter(Boolean).sort();
+    if (!dates.length) return { days: [], series: [], empty: 'Dodaj pierwszy zakup, a pojawi się wykres.' };
+    const from = rangeStart(range, dates[0]);
+    const days = dayRange(from, isoDay(new Date()));
+    const needFx = new Set();
+    const [ph] = await Promise.all([loadPriceHistory()]);
+    holdings.forEach((h) => {
+      const hist = ph[priceKey(h.ticker)];
+      const pi = priceInfo(h);
+      const cur = (hist && hist.currency) || (pi && pi.currency) || h.currency;
+      if (cur === 'EUR') needFx.add('eur');
+      if (cur === 'USD') needFx.add('usd');
+    });
+    const nbp = needFx.size ? await loadNbpHistory(from, [...needFx]) : null;
+    const fxSeries = {
+      PLN: days.map(() => 1),
+      EUR: nbp && needFx.has('eur') ? carryForward(days, nbp.eur) : days.map(() => null),
+      USD: nbp && needFx.has('usd') ? carryForward(days, nbp.usd) : days.map(() => null),
+    };
+    // Dziś: ten sam kurs co w tabeli, żeby koniec wykresu zgadzał się z sumą.
+    const nowFx = getRates() || {};
+    if (nowFx.eurPln) fxSeries.EUR[days.length - 1] = nowFx.eurPln;
+    if (nowFx.usdPln) fxSeries.USD[days.length - 1] = nowFx.usdPln;
+
+    const value = days.map(() => 0);
+    const paid = days.map(() => 0);
+    const gain = days.map(() => 0);
+    const active = days.map(() => false);
+
+    holdings.forEach((h) => {
+      const hist = ph[priceKey(h.ticker)];
+      const pi = priceInfo(h);
+      const cur = (hist && hist.currency) || (pi && pi.currency) || h.currency;
+      let price;
+      if (hist && hist.points && hist.points.length) {
+        const map = {};
+        hist.points.forEach(([d, c]) => { map[d] = c; });
+        price = carryForward(days, map);
+        if (pi) price[price.length - 1] = pi.price; // dziś: najświeższy kurs
+      } else if (pi) {
+        price = days.map(() => pi.price); // brak historii: stała cena
+      } else {
+        return;
+      }
+      const fx = fxSeries[cur] || days.map(() => null);
+      const lots = Object.values(h.lots).sort((a, b) => a.date.localeCompare(b.date));
+      days.forEach((d, i) => {
+        let units = 0; let spent = 0;
+        lots.forEach((l) => { if (l.date <= d) { units += Number(l.units) || 0; spent += Number(l.spentPln) || 0; } });
+        if (!units || price[i] == null || fx[i] == null) return;
+        const v = units * price[i] * fx[i];
+        value[i] += v; paid[i] += spent; gain[i] += v - spent; active[i] = true;
+      });
+    });
+    bonds.forEach((b) => {
+      days.forEach((d, i) => {
+        if (b.purchaseDate > d) return;
+        const [y, m, dd] = d.split('-').map(Number);
+        const st = bondState(b, new Date(y, m - 1, dd));
+        value[i] += st.value; paid[i] += st.paid; gain[i] += st.earned; active[i] = true;
+      });
+    });
+
+    const vals = value.map((v, i) => (active[i] ? v : null));
+    const pays = paid.map((v, i) => (active[i] ? v : null));
+    const last = days.length - 1;
+    const firstIdx = active.indexOf(true);
+    const g = gain[last];
+    const pct = paid[last] ? (g / paid[last]) * 100 : 0;
+    const cls = g >= 0 ? 'pos' : 'neg';
+    const periodGain = firstIdx >= 0 && range !== 'Wszystko' && firstIdx === 0 ? g - gain[0] : null;
+    const hasPayouts = bonds.some((b) => BOND_TYPES[b.bondType].mode !== 'capitalize');
+    return {
+      days,
+      series: [
+        { values: vals, color: '#0C2340', fill: true, label: 'Wartość' },
+        { values: pays, color: '#8794A6', dashed: true, step: true, label: 'Wpłacono (skoki to zakupy)' },
+      ],
+      head: `
+        <p class="chart-label">Wartość inwestycji</p>
+        <p class="chart-value num">${pl(value[last])} zł</p>
+        <p class="chart-sub num ${cls}">${signedPl(g)} zł (${signedPct(pct)}) od pierwszego zakupu</p>
+        ${periodGain != null ? `<p class="chart-sub num">${signedPl(periodGain)} zł w wybranym okresie</p>` : ''}`,
+      tooltip: (i) => active[i] ? `
+        <p class="num"><strong>${fmtDayFull(days[i])}</strong></p>
+        <p class="num">Wartość ${pl(value[i])} zł</p>
+        <p class="num tip-muted">Wpłacono ${pl(paid[i])} zł</p>
+        <p class="num ${gain[i] >= 0 ? 'tip-pos' : 'tip-neg'}">Wynik ${signedPl(gain[i])} zł</p>`
+        : `<p class="num"><strong>${fmtDayFull(days[i])}</strong></p><p>Przed pierwszym zakupem</p>`,
+      below: hasPayouts ? '<p class="hint">Wynik obejmuje też odsetki z obligacji, które już wpłynęły na konto.</p>' : '',
+    };
+  }
+
+  const chart = createChartCard(el.chart, {
+    storageKey: 'payment-reminders:invChartRange',
+    defaultRange: 'Wszystko',
+    compute: computeSeries,
+    ariaLabel: 'Wykres wartości inwestycji i sumy wpłat w czasie',
+  });
+  let chartTimer = null;
+  function refreshChart() {
+    el.chart.classList.toggle('hidden', items.length === 0);
+    if (!items.length || !container.offsetParent) return;
+    clearTimeout(chartTimer);
+    chartTimer = setTimeout(() => chart.refresh(), 250);
   }
 
   // ---------- add form ----------
@@ -811,5 +939,5 @@ export function createInvestments(deps) {
 
   resetForm();
 
-  return { attach, render };
+  return { attach, render, refreshChart };
 }

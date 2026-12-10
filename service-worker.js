@@ -26,8 +26,8 @@ messaging.onBackgroundMessage((payload) => {
 
 // --- Offline asset caching ---
 
-const CACHE_NAME = 'payment-reminders-v26';
-const ASSETS = ['./', './index.html', './style.css', './app.js', './investments.js', './manifest.json'];
+const CACHE_NAME = 'payment-reminders-v27';
+const ASSETS = ['./', './index.html', './style.css', './app.js', './investments.js', './charts.js', './manifest.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
