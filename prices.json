@@ -1,26 +1,26 @@
 {
   "VWCE_DE": {
     "ticker": "VWCE.DE",
-    "price": 170.2,
+    "price": 170.36,
     "currency": "EUR",
-    "at": 1798033812846
+    "at": 1798055899428
   },
   "SXR8_DE": {
     "ticker": "SXR8.DE",
-    "price": 742.4,
+    "price": 742.7,
     "currency": "EUR",
-    "at": 1798033812976
+    "at": 1798055899487
   },
   "SXRV_DE": {
     "ticker": "SXRV.DE",
-    "price": 1481.8,
+    "price": 1490,
     "currency": "EUR",
-    "at": 1798033813092
+    "at": 1798055899547
   },
   "TTWO_US": {
     "ticker": "TTWO.US",
-    "price": 212.19,
+    "price": 210.53,
     "currency": "USD",
-    "at": 1798033813199
+    "at": 1798055899608
   }
 }
